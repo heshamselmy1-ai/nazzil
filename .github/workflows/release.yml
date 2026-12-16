@@ -1,0 +1,62 @@
+name: Release
+
+# Push a tag like v1.0.0 to build the Mac and Windows installers.
+# They are attached to a draft GitHub Release; review it and press "Publish".
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin --bundles dmg
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            args: --target x86_64-apple-darwin --bundles dmg
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: --bundles nsis
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+      - run: npm ci
+      - run: npm run build
+      - name: Unit tests
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Nazzil ${{ github.ref_name }}"
+          releaseBody: |
+            ## Download / التنزيل
+            - **Mac (Apple Silicon: M1/M2/M3/M4):** `Nazzil_*_aarch64.dmg`
+            - **Mac (Intel):** `Nazzil_*_x64.dmg`
+            - **Windows:** `Nazzil_*_x64-setup.exe`
+
+            First time opening? See the install steps in the README.
+            أول مرة تفتح التطبيق؟ شوف خطوات التثبيت في ملف README.
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
