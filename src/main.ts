@@ -378,12 +378,16 @@ function renderInfo(info: VideoInfo): HTMLElement {
 
   const meta = [PLATFORM_LABEL[info.platform] ?? info.platform, info.uploader, info.duration ? formatTime(info.duration) : null].filter(Boolean).join(" · ");
 
+  // With "compatible format" on, offer only the sizes that play everywhere (H.264).
+  const compatible = S.settings?.compatibleFormats ?? true;
+  const qualities = compatible ? info.compatibleQualities : info.qualities;
+
   // --- mode
   const modeBtns = h("div", { class: "segmented", role: "radiogroup" });
   const setMode = (m: Mode) => {
     mode = m;
     modeBtns.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.mode === m));
-    qualityField.hidden = m !== "video" || info.qualities.length === 0;
+    qualityField.hidden = m !== "video" || qualities.length === 0;
   };
   for (const [m, label, ic] of [
     ["video", "dl.video", "film"],
@@ -397,7 +401,7 @@ function renderInfo(info: VideoInfo): HTMLElement {
   // --- quality
   const qualitySelect = h("select", { class: "select", onchange: (e: Event) => (quality = Number((e.target as HTMLSelectElement).value) || null) });
   qualitySelect.append(h("option", { value: "", text: t("dl.best") }));
-  for (const q of info.qualities) qualitySelect.append(h("option", { value: String(q), text: q >= 2160 ? `${q}p (4K)` : `${q}p` }));
+  for (const q of qualities) qualitySelect.append(h("option", { value: String(q), text: q >= 2160 ? `${q}p (4K)` : `${q}p` }));
   const qualityField = h("label", { class: "field" }, h("span", { class: "label", text: t("dl.quality") }), qualitySelect);
 
   // --- clip
@@ -465,7 +469,7 @@ function renderInfo(info: VideoInfo): HTMLElement {
           quality: mode === "video" ? quality : null,
           clip,
           subtitles: info.subtitles.filter((s) => subs.has(s.code)).map((s) => ({ code: s.code, auto: s.auto })),
-          compatible: S.settings?.compatibleFormats ?? true,
+          compatible,
         };
         try {
           addBtn.setAttribute("disabled", "");

@@ -146,10 +146,10 @@ fn fmt_secs_for_name(s: f64) -> String {
 
 pub fn output_template(req: &JobRequest) -> String {
     let mut suffix = String::new();
-    if req.mode == Mode::Video {
-        if let Some(q) = req.quality {
-            suffix.push_str(&format!(" [{q}p]"));
-        }
+    if req.mode == Mode::Video && req.quality.is_some() {
+        // The size that was actually downloaded (e.g. " [1280x720]"), which can be lower than
+        // the one asked for; left out when the site doesn't say.
+        suffix.push_str("%(resolution& [{}]|)s");
     }
     if let Some(c) = &req.clip {
         suffix.push_str(&format!(" [{}-{}]", fmt_secs_for_name(c.start), fmt_secs_for_name(c.end)));
@@ -185,8 +185,7 @@ pub fn build_args(base: Vec<String>, req: &JobRequest, out_dir: &Path, temp_dir:
                 Some(q) => format!("res:{q}"),
                 None => "res".to_string(),
             };
-            let codec_first = req.compatible && req.quality.map_or(true, |q| q <= 1080);
-            let sort = if codec_first {
+            let sort = if req.compatible {
                 format!("vcodec:h264,{res},acodec:aac")
             } else {
                 format!("{res},vcodec:h264,acodec:aac")
@@ -732,7 +731,7 @@ mod tests {
         assert!(s.contains("temp:/tmp/j"));
         assert_eq!(a[a.len() - 2], "--");
         assert_eq!(a.last().unwrap(), "https://youtu.be/abc");
-        assert_eq!(output_template(&r), "%(title).150B [%(id)s] [720p] [1m20s-2m46s].%(ext)s");
+        assert_eq!(output_template(&r), "%(title).150B [%(id)s]%(resolution& [{}]|)s [1m20s-2m46s].%(ext)s");
     }
 
     #[test]
@@ -758,7 +757,8 @@ mod tests {
         };
         assert_eq!(sort(true, None), "vcodec:h264,res,acodec:aac");
         assert_eq!(sort(true, Some(720)), "vcodec:h264,res:720,acodec:aac");
-        assert_eq!(sort(true, Some(2160)), "res:2160,vcodec:h264,acodec:aac");
+        assert_eq!(sort(true, Some(1440)), "vcodec:h264,res:1440,acodec:aac");
+        assert_eq!(sort(false, Some(2160)), "res:2160,vcodec:h264,acodec:aac");
         assert_eq!(sort(false, None), "res,vcodec:h264,acodec:aac");
     }
 }
@@ -839,6 +839,28 @@ mod live_tests {
         let (f, n) = run(r);
         println!("FILE {f} progress-lines={n}");
         assert!(f.ends_with(".mp3"));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_instagram_compatible() {
+        // Higher sizes exist only as VP9 here: the H.264 file is 720p and must not be labelled 1080p.
+        let mut r = base("https://www.instagram.com/reel/DgNm4qESjcb/?evlk=NTc4MTIwNjQ2YQ==");
+        r.quality = Some(1080);
+        let (f, n) = run(r);
+        println!("FILE {f} progress-lines={n}");
+        assert!(f.ends_with(".mp4") && !f.contains("1080"));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_youtube_720_label() {
+        let mut r = base("https://www.youtube.com/watch?v=aqz-KE-bpKQ");
+        r.quality = Some(720);
+        r.clip = Some(Clip { start: 10.0, end: 14.0 });
+        let (f, n) = run(r);
+        println!("FILE {f} progress-lines={n}");
+        assert!(f.contains("[1280x720]"));
     }
 
     #[test]

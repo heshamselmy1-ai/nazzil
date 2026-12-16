@@ -28,6 +28,9 @@ pub struct VideoInfo {
     pub duration: Option<f64>,
     /// Available video qualities, as the shorter side in pixels (1080, 720, ...), highest first.
     pub qualities: Vec<u32>,
+    /// The subset of `qualities` that exists as H.264 (or as a plain file of unknown codec,
+    /// which on these sites is H.264): what plays on every device.
+    pub compatible_qualities: Vec<u32>,
     pub has_video: bool,
     pub subtitles: Vec<SubtitleTrack>,
 }
@@ -89,6 +92,23 @@ fn is_video(f: &Value) -> bool {
     }
 }
 
+fn is_compatible(f: &Value) -> bool {
+    match f.get("vcodec").and_then(Value::as_str) {
+        Some(c) => {
+            let c = c.to_ascii_lowercase();
+            c.starts_with("avc") || c.starts_with("h264")
+        }
+        None => true,
+    }
+}
+
+fn quality_list<'a>(formats: impl Iterator<Item = &'a Value>) -> Vec<u32> {
+    let mut q: Vec<u32> = formats.filter(|f| is_video(f)).filter_map(short_side).map(bucket).collect();
+    q.sort_unstable_by(|a, b| b.cmp(a));
+    q.dedup();
+    q
+}
+
 /// Snaps odd sizes (e.g. 1012 or 576) to the nearest common label below it so the list stays short.
 fn bucket(px: u32) -> u32 {
     const STEPS: [u32; 9] = [4320, 2160, 1440, 1080, 720, 480, 360, 240, 144];
@@ -111,14 +131,16 @@ pub fn parse(json: &Value, url: &str, platform: &str) -> AppResult<VideoInfo> {
     let empty = Vec::new();
     let formats = json.get("formats").and_then(Value::as_array).unwrap_or(&empty);
 
-    let mut qualities: Vec<u32> = formats.iter().filter(|f| is_video(f)).filter_map(short_side).map(bucket).collect();
+    let mut qualities = quality_list(formats.iter());
+    let mut compatible_qualities = quality_list(formats.iter().filter(|f| is_compatible(f)));
     if qualities.is_empty() {
         if let Some(q) = short_side(json) {
             qualities.push(bucket(q));
+            if is_compatible(json) {
+                compatible_qualities.push(bucket(q));
+            }
         }
     }
-    qualities.sort_unstable_by(|a, b| b.cmp(a));
-    qualities.dedup();
     let has_video = !qualities.is_empty()
         || formats.iter().any(is_video)
         || (formats.is_empty() && json.get("vcodec").and_then(Value::as_str) != Some("none"));
@@ -162,6 +184,7 @@ pub fn parse(json: &Value, url: &str, platform: &str) -> AppResult<VideoInfo> {
         thumbnail: str_field("thumbnail").filter(|t| t.starts_with("https://")),
         duration: json.get("duration").and_then(Value::as_f64).filter(|d| *d > 0.0),
         qualities,
+        compatible_qualities,
         has_video,
         subtitles,
     })
@@ -194,6 +217,7 @@ mod tests {
         });
         let i = parse(&j, "u", "youtube").unwrap();
         assert_eq!(i.qualities, vec![2160, 1080, 720]);
+        assert_eq!(i.compatible_qualities, vec![1080, 720]);
         assert!(i.has_video);
         let codes: Vec<_> = i.subtitles.iter().map(|s| (s.code.as_str(), s.auto)).collect();
         assert_eq!(codes, vec![("de", false), ("en-orig", true), ("ar", true)]);
@@ -216,6 +240,21 @@ mod tests {
         assert_eq!(i.title, "video");
         assert_eq!(parse(&json!({"_type": "playlist"}), "u", "youtube").unwrap_err().code, "playlist");
         assert_eq!(parse(&json!({"is_live": true}), "u", "youtube").unwrap_err().code, "live");
+    }
+
+    #[test]
+    fn instagram_like() {
+        // Plain files with no codec or size, plus VP9-only higher resolutions.
+        let j = json!({"id": "1", "title": "t", "formats": [
+            {"format_id": "1", "ext": "mp4"},
+            {"vcodec": "none", "acodec": "mp4a.40.5"},
+            {"vcodec": "vp09.00.31.08", "width": 720, "height": 1280},
+            {"vcodec": "vp09.00.40.08", "width": 1080, "height": 1920}
+        ]});
+        let i = parse(&j, "u", "instagram").unwrap();
+        assert_eq!(i.qualities, vec![1080, 720]);
+        assert!(i.compatible_qualities.is_empty());
+        assert!(i.has_video);
     }
 
     #[test]

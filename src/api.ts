@@ -44,6 +44,7 @@ export interface VideoInfo {
   thumbnail: string | null;
   duration: number | null;
   qualities: number[];
+  compatibleQualities: number[];
   hasVideo: boolean;
   subtitles: SubtitleTrack[];
 }
