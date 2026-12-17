@@ -25,6 +25,15 @@ impl std::fmt::Display for AppError {
 pub type AppResult<T> = Result<T, AppError>;
 
 /// Picks the most relevant line of yt-dlp's stderr and classifies it.
+/// Pauses before trying again when a site turns a request away. TikTok in particular refuses
+/// about one request in eight at random, and the next one usually goes through.
+pub const RETRY_DELAYS: [std::time::Duration; 2] =
+    [std::time::Duration::from_secs(3), std::time::Duration::from_secs(8)];
+
+pub fn is_temporary(e: &AppError) -> bool {
+    e.code == "blocked"
+}
+
 pub fn from_ytdlp(stderr: &str) -> AppError {
     let error_line = stderr
         .lines()

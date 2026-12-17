@@ -58,6 +58,19 @@ pub fn base_args(engine: &Engine, cache_dir: &Path) -> Vec<String> {
 }
 
 pub async fn fetch(engine: &Engine, cache_dir: &Path, url: &str, platform: &str) -> AppResult<VideoInfo> {
+    let mut attempt = 0;
+    loop {
+        match fetch_once(engine, cache_dir, url, platform).await {
+            Err(e) if errors::is_temporary(&e) && attempt < errors::RETRY_DELAYS.len() => {
+                tokio::time::sleep(errors::RETRY_DELAYS[attempt]).await;
+                attempt += 1;
+            }
+            r => return r,
+        }
+    }
+}
+
+async fn fetch_once(engine: &Engine, cache_dir: &Path, url: &str, platform: &str) -> AppResult<VideoInfo> {
     let mut cmd = crate::proc::command(&engine.ytdlp());
     engine.apply_env(&mut cmd);
     cmd.args(base_args(engine, cache_dir)).args(["-J", "--", url]);

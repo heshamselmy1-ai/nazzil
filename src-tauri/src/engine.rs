@@ -175,6 +175,12 @@ impl Engine {
     pub fn ffmpeg_dir(&self) -> PathBuf {
         self.dir.join("ffmpeg")
     }
+    pub fn ffmpeg(&self) -> PathBuf {
+        self.ffmpeg_dir().join(format!("ffmpeg{EXE}"))
+    }
+    pub fn ffprobe(&self) -> PathBuf {
+        self.ffmpeg_dir().join(format!("ffprobe{EXE}"))
+    }
     pub fn deno(&self) -> PathBuf {
         self.dir.join(format!("deno{EXE}"))
     }

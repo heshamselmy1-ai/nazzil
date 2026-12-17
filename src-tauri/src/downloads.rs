@@ -357,7 +357,28 @@ fn temp_dir_for(app: &AppHandle, id: u64) -> PathBuf {
 async fn run(app: AppHandle, job: Job) {
     let state = app.state::<AppState>();
     let temp = temp_dir_for(&app, job.id);
-    let result = execute(&app, &job, &temp).await;
+    let still_running = || {
+        let mut q = state.queue.lock().unwrap();
+        q.get_mut(job.id).map(|j| j.status == Status::Running).unwrap_or(false)
+    };
+    let mut attempt = 0;
+    let result = loop {
+        let r = execute(&app, &job, &temp).await;
+        match &r {
+            Err(e) if errors::is_temporary(e) && attempt < errors::RETRY_DELAYS.len() && still_running() => {
+                if let Ok(j) = state.queue.lock().unwrap().get_mut(job.id) {
+                    j.pid = None;
+                }
+                tokio::time::sleep(errors::RETRY_DELAYS[attempt]).await;
+                attempt += 1;
+                // Paused or canceled while waiting: stop here and let the status decide.
+                if !still_running() {
+                    break r;
+                }
+            }
+            _ => break r,
+        }
+    };
 
     // The user may have paused/canceled while it ran: that wins over the process result.
     let final_job = {
@@ -531,9 +552,46 @@ async fn execute(app: &AppHandle, job: &Job, temp: &Path) -> AppResult<String> {
         return Err(errors::from_ytdlp(&stderr_text));
     }
     match filepath {
-        Some(p) if Path::new(&p).exists() => Ok(p),
+        Some(p) if Path::new(&p).exists() => {
+            if job.request.mode == Mode::Video {
+                drop_extra_audio(&state.engine, &p).await;
+            }
+            Ok(p)
+        }
         Some(p) => Err(AppError::new("unknown", format!("finished but file is missing: {p}"))),
         None => Err(errors::from_ytdlp(&stderr_text)),
+    }
+}
+
+/// TikTok and Instagram serve video files that already carry sound. Merging one with the best
+/// separate audio then leaves two audio tracks, so keep only the last one (the merged-in best
+/// audio). Best effort: on any problem the file is left as it is.
+async fn drop_extra_audio(engine: &crate::engine::Engine, path: &str) {
+    let Ok(probe) = crate::proc::command(&engine.ffprobe())
+        .args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", path])
+        .output()
+        .await
+    else {
+        return;
+    };
+    let tracks = String::from_utf8_lossy(&probe.stdout).lines().filter(|l| !l.trim().is_empty()).count();
+    if tracks <= 1 {
+        return;
+    }
+    let src = Path::new(path);
+    let Some(name) = src.file_name().and_then(|n| n.to_str()) else { return };
+    // Same folder and extension, so the container stays the same and the rename is instant.
+    let tmp = src.with_file_name(format!(".nazzil-fix-{name}"));
+    let keep = format!("0:a:{}", tracks - 1);
+    let ok = crate::proc::command(&engine.ffmpeg())
+        .args(["-v", "error", "-y", "-i", path, "-map", "0:v", "-map", &keep, "-map", "0:s?", "-map_metadata", "0", "-c", "copy"])
+        .arg(&tmp)
+        .output()
+        .await
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !(ok && std::fs::rename(&tmp, src).is_ok()) {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -784,7 +842,17 @@ mod live_tests {
         if let Some(ca) = engine.ca_file() {
             cmd.env("SSL_CERT_FILE", ca);
         }
-        let o = cmd.args(&args).output().unwrap();
+        cmd.args(&args);
+        // Same retry as the app: a temporary refusal gets two more tries.
+        let mut o = cmd.output().unwrap();
+        for delay in errors::RETRY_DELAYS {
+            if o.status.success() || !errors::is_temporary(&errors::from_ytdlp(&String::from_utf8_lossy(&o.stderr))) {
+                break;
+            }
+            println!("RETRY after temporary refusal");
+            std::thread::sleep(delay);
+            o = cmd.output().unwrap();
+        }
         let stdout = format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         let mut file = None;
         let mut progress_lines = 0;
@@ -861,6 +929,30 @@ mod live_tests {
         let (f, n) = run(r);
         println!("FILE {f} progress-lines={n}");
         assert!(f.contains("[1280x720]"));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_tiktok_single_audio() {
+        let (f, _) = run(base("https://www.tiktok.com/@somewhere.505/video/7692474314968337685?is_from_webapp=1&sender_device=pc"));
+        let engine = crate::engine::Engine::new(PathBuf::from(std::env::var("NAZZIL_BIN").unwrap()));
+        let count = |f: &str| {
+            let o = Command::new(engine.ffprobe())
+                .args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", f])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.trim().is_empty()).count()
+        };
+        let before = count(&f);
+        tokio::runtime::Runtime::new().unwrap().block_on(drop_extra_audio(&engine, &f));
+        let after = count(&f);
+        println!("FILE {f} audio tracks {before} -> {after}");
+        assert_eq!(after, 1);
+        let v = Command::new(engine.ffprobe())
+            .args(["-v", "error", "-select_streams", "v", "-show_entries", "stream=codec_name", "-of", "csv=p=0", &f])
+            .output()
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&v.stdout).trim().is_empty(), "video track kept");
     }
 
     #[test]
